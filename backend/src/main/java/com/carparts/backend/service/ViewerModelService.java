@@ -15,6 +15,11 @@ import com.carparts.backend.repository.VariantViewerModelRepository;
 import com.carparts.backend.service.model.ResolvedViewerModel;
 import com.carparts.backend.service.model.ViewerModelAssociationLevel;
 
+import com.carparts.backend.entity.ViewerMesh;
+import com.carparts.backend.repository.ViewerMeshRepository;
+import com.carparts.backend.dto.ViewerMeshResponse;
+import com.carparts.backend.dto.ComponentResponse;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,13 +44,16 @@ public class ViewerModelService {
 
     private final VehicleVariantRepository vehicleVariantRepository;
 
+    private final ViewerMeshRepository viewerMeshRepository;
+
     public ViewerModelService(
-            ViewerModelRepository viewerModelRepository,
-            GenerationViewerModelRepository
-                generationViewerModelRepository,
-            VariantViewerModelRepository
-                variantViewerModelRepository,
-            VehicleVariantRepository vehicleVariantRepository
+        ViewerModelRepository viewerModelRepository,
+        GenerationViewerModelRepository
+            generationViewerModelRepository,
+        VariantViewerModelRepository
+            variantViewerModelRepository,
+        VehicleVariantRepository vehicleVariantRepository,
+        ViewerMeshRepository viewerMeshRepository
     ) {
         this.viewerModelRepository = viewerModelRepository;
 
@@ -57,6 +65,9 @@ public class ViewerModelService {
 
         this.vehicleVariantRepository =
             vehicleVariantRepository;
+
+        this.viewerMeshRepository =
+            viewerMeshRepository;
     }
 
     public List<ViewerModel> getViewerModels() {
@@ -170,4 +181,20 @@ public class ViewerModelService {
             );
         }
     }
+
+    public List<ViewerMeshResponse> getViewerModelMeshes(
+        String code
+) {
+    getViewerModel(code);
+
+    return viewerMeshRepository
+        .findMappingsByViewerModelCode(code)
+        .stream()
+        .map(mesh -> new ViewerMeshResponse(
+            mesh.getViewerModelId(),
+            mesh.getMeshName(),
+            ComponentResponse.from(mesh.getComponent())
+        ))
+        .toList();
+}
 }
