@@ -26,6 +26,20 @@ const props = defineProps<{
 const container = ref<HTMLDivElement | null>(null)
 const selectedPart = ref<string | null>(null)
 
+type GeometryStatus =
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'error'
+
+const geometryStatus = ref<GeometryStatus>('idle')
+
+const geometryError = ref<string | null>(null)
+
+const isGeometryReady = computed(() => {
+  return geometryStatus.value === 'ready'
+})
+
 let engine: ThreeEngine
 
 let renderer: THREE.WebGLRenderer
@@ -39,6 +53,7 @@ const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2()
 
 let isDisposed = false
+let geometryRequestId = 0
 const selectedComponentId = ref<string | null>(null)
 const hiddenComponentIds = ref<string[]>([])
 const isolatedComponentId = ref<string | null>(null)
@@ -104,39 +119,58 @@ function clearSelection() {
   clearComponent()
 }
 
-function onPointerClick(event: MouseEvent) {
-  if (!container.value || !carModel) return
 
-  const bounds = renderer.domElement.getBoundingClientRect()
-
-  pointer.x =
-    ((event.clientX - bounds.left) / bounds.width) * 2 - 1
-
-  pointer.y =
-    -((event.clientY - bounds.top) / bounds.height) * 2 + 1
-
-  raycaster.setFromCamera(pointer, camera)
-
-  
-  const intersections = raycaster.intersectObjects(
-  componentController?.getSelectableMeshes() ?? [],
-  false
-)
-
-if (intersections.length === 0) {
-  clearSelection()
+function onPointerClick(event: MouseEvent): void {
+  if (
+  !isGeometryReady.value
+  || !container.value
+  || !carModel
+) {
   return
 }
 
-const mesh = intersections[0].object as THREE.Mesh
-const component = componentController?.selectMesh(mesh) ?? null
+  const bounds =
+    renderer.domElement.getBoundingClientRect()
 
-selectedComponentId.value = component?.id ?? null
-selectedPart.value = component?.name ?? getComponentName(mesh)
+  if (bounds.width === 0 || bounds.height === 0) {
+    return
+  }
 
-loadMeshDetails(mesh)
+  pointer.x =
+    ((event.clientX - bounds.left) / bounds.width)
+    * 2 - 1
 
+  pointer.y =
+    -((event.clientY - bounds.top) / bounds.height)
+    * 2 + 1
+
+  raycaster.setFromCamera(pointer, camera)
+
+  const intersections = raycaster.intersectObjects(
+    componentController?.getSelectableMeshes() ?? [],
+    false,
+  )
+
+  if (intersections.length === 0) {
+    clearSelection()
+    return
+  }
+
+  const intersection = intersections[0]
+
+  if (!intersection) return
+
+  const mesh = intersection.object as THREE.Mesh
+
+  const component =
+    componentController?.selectMesh(mesh) ?? null
+
+  updateSelectedComponent(
+    component,
+    component?.name ?? getComponentName(mesh),
+  )
 }
+
 
 onMounted(() => {
   isDisposed = false
@@ -199,41 +233,59 @@ function disposeLoadedModel(): void {
 }
 
 
+
 onBeforeUnmount(() => {
   isDisposed = true
+  geometryRequestId += 1
 
   if (!engine) return
 
   renderer.domElement.removeEventListener(
     'click',
-    onPointerClick
+    onPointerClick,
   )
 
   controls.removeEventListener(
     'start',
-    onControlsStart
+    onControlsStart,
   )
-
-  clearSelection()
 
   cameraController?.dispose()
   cameraController = null
-  
+
+  disposeLoadedModel()
+
   engine.dispose()
 })
 
 
 
+
+
 async function loadCarModel(): Promise<void> {
+  if (
+    isDisposed
+    || geometryStatus.value === 'loading'
+  ) {
+    return
+  }
+
+  const currentRequestId = ++geometryRequestId
+
+  geometryStatus.value = 'loading'
+  geometryError.value = null
+
   try {
     const model = await modelManager.load(props.model)
 
-    if (isDisposed) {
+    if (
+      isDisposed
+      || currentRequestId !== geometryRequestId
+    ) {
       modelManager.dispose(model)
       return
     }
 
-    // Release an existing model before installing a new one.
     disposeLoadedModel()
 
     carModel = model
@@ -242,37 +294,67 @@ async function loadCarModel(): Promise<void> {
 
     componentController = new ComponentController(
       carModel,
-      props.model.components
+      props.model.components,
     )
 
     labelController = new LabelController(
       props.model.components,
       componentController,
-      showLabels.value
+      showLabels.value,
     )
 
     if (props.model.explodedView) {
-      explodedViewController = new ExplodedViewController(
-        carModel,
-        props.model.explodedView
-      )
+      explodedViewController =
+        new ExplodedViewController(
+          carModel,
+          props.model.explodedView,
+        )
     }
 
-    modelManager.frameModel(carModel, camera, controls)
+    modelManager.frameModel(
+      carModel,
+      camera,
+      controls,
+    )
+
+    geometryStatus.value = 'ready'
 
     console.log(
-      `${props.model.name} loaded successfully!`
+      `${props.model.name} loaded successfully!`,
     )
-  } catch (error) {
+  } catch (error: unknown) {
+    if (
+      isDisposed
+      || currentRequestId !== geometryRequestId
+    ) {
+      return
+    }
+
     console.error(
       `Failed to load ${props.model.name}:`,
-      error
+      error,
     )
 
-    if (!isDisposed) {
-      disposeLoadedModel()
-    }
+    disposeLoadedModel()
+
+    geometryStatus.value = 'error'
+
+    geometryError.value =
+      props.model.modelType === 'gltf'
+        ? 'Unable to load the 3D model asset.'
+        : 'Unable to generate the procedural model.'
   }
+}
+
+function retryGeometry(): void {
+  if (
+    isDisposed
+    || geometryStatus.value !== 'error'
+  ) {
+    return
+  }
+
+  void loadCarModel()
 }
 
 
@@ -315,25 +397,15 @@ function findComponentMeshes(
   return componentController?.findMeshes(component) ?? []
 }
 
-
-function selectComponent(component: AutomotiveComponent) {
+function selectComponent(
+  component: AutomotiveComponent,
+): void {
   if (!componentController) return
 
   componentController.select(component)
 
-  selectedComponentId.value = component.id
-  selectedPart.value = component.name
-
-  const meshes = findComponentMeshes(component)
-
-  if (meshes.length > 0) {
-    loadMeshDetails(meshes[0])
-  } else {
-    clearComponent()
-  }
+  updateSelectedComponent(component)
 }
-
-
 
 function setComponentVisibility(
   component: AutomotiveComponent,
@@ -367,25 +439,27 @@ function toggleComponentVisibility(
   setComponentVisibility(component, isHidden)
 }
 
-function isolateComponent(component: AutomotiveComponent) {
+
+function isolateComponent(
+  component: AutomotiveComponent,
+): void {
   if (!componentController) return
-
-  componentController.isolate(component)
-
-  selectedComponentId.value = component.id
-  selectedPart.value = component.name
-  isolatedComponentId.value = component.id
 
   const meshes = findComponentMeshes(component)
 
-  if (meshes.length > 0) {
-    loadMeshDetails(meshes[0])
-  } else {
-    clearComponent()
+  if (meshes.length === 0) {
+    return
   }
+
+  componentController.isolate(component)
+
+  isolatedComponentId.value = component.id
+
+  updateSelectedComponent(component)
 
   labelController?.updateVisibility()
 }
+
 
 function exitIsolation() {
   componentController?.exitIsolation()
@@ -429,45 +503,111 @@ function toggleLabels() {
   labelController?.setVisible(showLabels.value)
 }
 
-function resolveViewerModelId(
-  object: THREE.Object3D
-): string | null {
-  let current: THREE.Object3D | null = object
 
-  while (current) {
-    if (
-      current.name === 'brake-assembly' ||
-      current.name === 'suspension-assembly'
-    ) {
-      return current.name
-    }
-
-    if (current === carModel) break
-
-    current = current.parent
-  }
-
-  return null
-}
-
-function loadMeshDetails(mesh: THREE.Mesh): void {
-  const viewerModelId = resolveViewerModelId(mesh)
-
-  if (!viewerModelId || !mesh.name) {
+function loadComponentDetails(
+  component: AutomotiveComponent | null,
+): void {
+  if (!component) {
     clearComponent()
     return
   }
 
-  void loadComponent(viewerModelId, mesh.name)
+  const meshName = component.meshNames.find(
+    name => name.trim().length > 0,
+  )
+
+  if (!meshName) {
+    clearComponent()
+    return
+  }
+
+  void loadComponent(
+    props.model.id,
+    meshName,
+  )
 }
+
+function updateSelectedComponent(
+  component: AutomotiveComponent | null,
+  fallbackName: string | null = null,
+): void {
+  selectedComponentId.value =
+    component?.id ?? null
+
+  selectedPart.value =
+    component?.name ?? fallbackName
+
+  loadComponentDetails(component)
+}
+
 
 </script>
 
 <template>
   <div class="viewer">
-    <div ref="container" class="canvas-container"></div>
+    
+<div
+  ref="container"
+  class="canvas-container"
+  :aria-busy="geometryStatus === 'loading'"
+>
+  <!-- Loading overlay -->
+  <div
+    v-if="
+      geometryStatus === 'idle'
+      || geometryStatus === 'loading'
+    "
+    class="geometry-overlay"
+    role="status"
+  >
+    <div
+      class="geometry-spinner"
+      aria-hidden="true"
+    ></div>
 
-    <div class="part-panel">
+    <h3>Loading 3D model</h3>
+
+    <p>
+      Preparing geometry and interactive
+      components...
+    </p>
+  </div>
+
+  <!-- Error overlay -->
+  <div
+    v-else-if="geometryStatus === 'error'"
+    class="geometry-overlay"
+    role="alert"
+  >
+    <div
+      class="geometry-error-icon"
+      aria-hidden="true"
+    >
+      !
+    </div>
+
+    <h3>Unable to load 3D model</h3>
+
+    <p>{{ geometryError }}</p>
+
+    <button
+      type="button"
+      class="geometry-retry-button"
+      @click.stop="retryGeometry"
+    >
+      Retry loading model
+    </button>
+  </div>
+</div>
+
+
+    <div
+  class="part-panel"
+  :class="{
+    'part-panel-disabled': !isGeometryReady,
+  }"
+  :inert="!isGeometryReady"
+>
       <h2>Car Parts Explorer</h2>
       <div class="label-controls">
   <button @click="toggleLabels">
@@ -692,6 +832,99 @@ function loadMeshDetails(mesh: THREE.Mesh): void {
   flex-direction: column;
   gap: 1rem;
   min-width: 0;
+}
+
+.geometry-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+
+  padding: 24px;
+  box-sizing: border-box;
+
+  background: #101827;
+  color: #f8fafc;
+  text-align: center;
+}
+
+.geometry-overlay h3 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.geometry-overlay p {
+  margin: 0;
+  max-width: 360px;
+  color: #94a3b8;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.geometry-spinner {
+  width: 40px;
+  height: 40px;
+
+  border: 3px solid #334155;
+  border-top-color: #60a5fa;
+  border-radius: 50%;
+
+  animation: geometry-spin 0.8s linear infinite;
+}
+
+@keyframes geometry-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.geometry-error-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 44px;
+  height: 44px;
+
+  border: 2px solid #f59e0b;
+  border-radius: 50%;
+
+  color: #f59e0b;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.geometry-retry-button {
+  padding: 10px 18px;
+
+  border: none;
+  border-radius: 6px;
+
+  background: #2563eb;
+  color: white;
+
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.geometry-retry-button:hover {
+  background: #1d4ed8;
+}
+
+.part-panel-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .geometry-spinner {
+    animation: none;
+  }
 }
 
 </style>

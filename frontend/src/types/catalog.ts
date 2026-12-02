@@ -58,3 +58,53 @@ export interface VehicleVariantResponse {
   transmission: string | null
   drivetrain: string | null
 }
+
+
+export type ViewerModelType =
+  | 'GLTF'
+  | 'PROCEDURAL'
+
+export type ViewerModelCategory =
+  | 'EXTERIOR'
+  | 'INTERIOR'
+  | 'ENGINE'
+  | 'TRANSMISSION'
+  | 'BRAKES'
+  | 'SUSPENSION'
+  | 'STEERING'
+  | 'ELECTRICAL'
+  | 'OTHER'
+
+export type ViewerModelAccuracy =
+  | 'GENERIC'
+  | 'REPRESENTATIVE'
+  | 'VERIFIED'
+
+export type ViewerModelAssociationLevel =
+  | 'VARIANT'
+  | 'GENERATION'
+  | 'GLOBAL_FALLBACK'
+
+export interface ViewerModelResponse {
+  id: string
+  code: string
+  name: string
+  description: string | null
+  modelType: ViewerModelType
+  category: ViewerModelCategory
+  assetPath: string | null
+  proceduralKey: string | null
+  accuracyLevel: ViewerModelAccuracy
+  sourceUrl: string | null
+  license: string | null
+}
+
+export interface ResolvedViewerModelResponse {
+  associationLevel: ViewerModelAssociationLevel
+  model: ViewerModelResponse
+}
+
+export interface AvailableViewerModel {
+  model: ViewerModelResponse
+  associationLevel: ViewerModelAssociationLevel | null
+}

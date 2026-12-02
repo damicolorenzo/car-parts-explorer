@@ -13,7 +13,9 @@ async load(config: ViewerModelConfig): Promise<THREE.Group> {
 
   try {
     if (config.modelType === 'procedural') {
-      model = createProceduralModel(config.id)
+      model = createProceduralModel(
+  config.proceduralKey ?? config.id,
+)
     } else {
       if (!config.modelPath) {
         throw new Error(
